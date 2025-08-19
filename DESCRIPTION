@@ -1,0 +1,15 @@
+Package: enphase.api
+Title: Enphase API for working with Enphase Solar Data
+Version: 0.0.1
+Authors@R: 
+    person("Robert", "Carnell", , "bertcarnell@gmail.com", role = c("aut", "cre"))
+Description: Calls the Enphase API for solar data.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.2.1
+Suggests: 
+    testthat (>= 3.0.0),
+    RCurl,
+    httr
+Config/testthat/edition: 3

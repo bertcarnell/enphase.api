@@ -1,0 +1,315 @@
+---
+title: "Solar Power Exploration"
+author: "Rob Carnell"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+require(devtools)
+require(ggplot2)
+require(dplyr)
+require(lubridate)
+
+devtools::load_all(".")
+
+enphase_data_file <- file.path("etc", "historical_production.Rdata")
+```
+
+## Refresh Enphase Token or acquire a new one
+
+### New token
+
+Request a new user token
+
+```{r eval=FALSE}
+utils::browseURL(paste0("https://api.enphaseenergy.com/oauth/authorize?",
+                        "response_type=code&",
+                        "client_id=", secrets$client_id,
+                        "&redirect_uri=https://api.enphaseenergy.com/oauth/redirect_uri"))
+```
+
+Get the user token and save it in `secrets.R`
+
+Create the OAUTH2 token and save it in `oauth_token.Rdata`
+
+```{r eval=FALSE}
+token <- get_oauth_token(secrets$client_id, secrets$client_secret, secrets$user_token)
+save(token, file = file.path("etc", "oauth_token.Rdata"))
+```
+
+### Refresh the OAUTH2 token
+
+```{r}
+load(file.path("etc", "oauth_token.Rdata"))
+token <- refresh_oauth_token(secrets$client_id, secrets$client_secret, token)
+save(token, file = file.path("etc", "oauth_token.Rdata"))
+```
+
+## Enphase Data
+
+```{r eval=FALSE}
+# only run periodically to get new data
+
+if (FALSE)
+{
+  ## First Run
+  rgm_wk <- vector("list", length = 10)
+  period_start <- numeric_enphase_time("2022-08-15 00:00")
+  period_end <- period_start + 7 * 24 * 60 * 60
+  for (wk in seq_along(rgm_wk)) 
+  {
+    rgm_wk[[wk]] <- get_rgm_stats(token, secrets$api_key, system_info$systems$system_id,
+                                  start_at=period_start,
+                                  end_at=period_end, verbose=FALSE)
+    print(paste("Completed Section", period_start, "to", period_end))
+    period_start <- period_start + 7 * 24 * 60 * 60
+    period_end <- period_end + 7 * 24 * 60 * 60
+    # limited to 10 hits per minute
+    Sys.sleep(20)
+  }
+  
+  rgm <- rgm_wk[[1]]$intervals
+  for (wk in 2:length(rgm_wk))
+  {
+    rgm <- rbind(rgm, rgm_wk[[wk]]$intervals)
+  }
+  
+  save(rgm, file = enphase_data_file)
+}
+
+## Update run
+load(file = enphase_data_file)
+
+# get most recent date from data
+period_start <- numeric_enphase_time(rgm$end_at[nrow(rgm)])
+# how many weeks later are we?
+nweeks <- floor((numeric_enphase_time(Sys.time()) - numeric_enphase_time(rgm$end_at[nrow(rgm)])) / (7 * 24 * 60 * 60))
+if (nweeks == 0) stop("no weeks to query")
+
+period_end <- period_start + 7 * 24 * 60 * 60
+
+rgm_wk <- vector("list", length = nweeks)
+
+for (wk in seq_along(rgm_wk)) 
+{
+  rgm_wk[[wk]] <- get_rgm_stats(token, secrets$api_key, system_info$systems$system_id,
+                                start_at=period_start,
+                                end_at=period_end, verbose=FALSE)
+  print(paste("Completed Section", period_start, "to", period_end))
+  period_start <- period_start + 7 * 24 * 60 * 60
+  period_end <- period_end + 7 * 24 * 60 * 60
+  # limited to 10 hits per minute
+  Sys.sleep(20)
+}
+
+for (wk in 1:length(rgm_wk))
+{
+  rgm <- rbind(rgm, rgm_wk[[wk]]$intervals)
+}
+
+save(rgm, file = enphase_data_file)
+```
+
+```{r}
+load(file = enphase_data_file)
+```
+
+## Plot Data
+
+### Two Days
+
+```{r}
+ggplot(rgm %>% dplyr::filter(end_at > as.POSIXct(as.Date("2022-09-01")),
+                             end_at < as.POSIXct(as.Date("2022-09-03"))), 
+       aes(x=end_at, y=wh_del)) +
+ geom_col(width = 15*60, col = "#377EB8") +
+  labs(x = "", y = "Wh in 15 min Interval") +
+  scale_y_continuous(labels = scales::comma)
+```
+
+### Daily
+
+```{r}
+plotdata <- rgm %>%
+  dplyr::mutate(date = as.Date(end_at)) %>%
+  dplyr::group_by(date) %>%
+  dplyr::summarize(kwh_del = sum(wh_del) / 1000)
+
+ggplot(plotdata, aes(x = date, y = kwh_del)) +
+  geom_col(col = "#377EB8") + 
+  labs(x = "", y = "KWh Produced")
+```
+
+### Monthly
+
+```{r}
+plotdata <- rgm %>%
+  dplyr::mutate(month = lubridate::month(end_at, label = TRUE, abbr = TRUE),
+                year = lubridate::year(end_at)) %>%
+  dplyr::group_by(month, year) %>%
+  dplyr::summarize(wh_del = sum(wh_del) / 1000000,
+                   .groups = "rowwise")
+
+ggplot(plotdata, aes(x = month, y = wh_del)) +
+  geom_col() +
+  facet_grid(.~year) +
+  labs(x = "", y = "MWh Produced")
+```
+
+### Average Production vs Max Production
+
+- Theoretical Max (orange) = 360 W panels * 39 panels / 4 minute periods per hour
+- Actual Max (red) = Maximum Observed in that 15 min period in this month (across years)
+- Actual Mean (blue)
+
+```{r}
+plotdata <- rgm %>%
+  dplyr::mutate(stime = factor(strftime(end_at, "%H:%M")),
+                month = lubridate::month(end_at, label = TRUE, abbr = TRUE)) %>%
+  dplyr::group_by(stime, month) %>%
+  dplyr::summarize(me = mean(wh_del),
+                   ma = max(wh_del), 
+                   .groups = "rowwise")
+
+ggplot(plotdata, aes(x = stime, y = me)) + 
+  geom_point(col="blue") +
+  geom_point(aes(x = stime, y = ma), data = plotdata, col = "red") +
+  geom_hline(yintercept = 360*39/4, color="orange", lwd = 2) +
+  facet_grid(. ~ month) +
+  labs(y = "Power (Wh)", x ="") +
+  scale_y_continuous(labels = scales::comma) +
+  scale_x_discrete(breaks = paste0(stringr::str_pad(c(6,12,18,24), pad = "0", width = 2), ":00")) +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5))
+```
+
+## NREL Data
+
+https://developer.nrel.gov/docs/solar/pvwatts/v6/
+
+For a solar system of the following type, what is the expected monthly AC output:
+
+- system capacity: 14.04 KW
+- losses: 14.08% (Estimated on the NREL site and from system documentation)
+- tilt: 30 degrees
+- azimuth: 170 degrees
+- inverter efficiency: 97.6% (from the system documentation)
+
+```{r}
+url <- httr::parse_url("https://developer.nrel.gov")
+url$path <- "api/pvwatts/v6.json"
+url$query <- list(
+  api_key = secrets$nrel_api_key,
+  system_capacity = 14.04,
+  module_type = 0,
+  losses = 14.08,
+  array_type = 1,
+  tilt = 30,
+  azimuth = 170, 
+  #address
+  lat = 40.13,
+  lon = -83.06,
+  #file_id
+  dataset = "nsrdb", #nsrdb, tmy2, tmy3, intl
+  radius = 0,
+  timeframe = "monthly", # hourly
+  dc_ac_ratio = 1.0,
+  gcr = 0.4, #default
+  inv_eff = 97.6
+)
+burl <- httr::build_url(url)
+res <- httr::GET(burl)
+nrel <- jsonlite::parse_json(res)
+
+plotdata <- data.frame(ac_monthly = unlist(nrel$outputs$ac_monthly),
+                  month = lubridate::month(1:12, label = TRUE))
+
+ggplot(plotdata, aes(x = month, y = ac_monthly)) + 
+  geom_col() +
+  labs(x = "", y = "AC KWh produced under Average Weather") +
+  scale_y_continuous(labels = scales::comma) +
+  ggtitle(paste("Total Expected Yearly Production:", 
+                scales::comma(sum(unlist(nrel$outputs$ac_monthly))), "KWh"))
+```
+
+System Power Production at 1200 daily for the year
+
+```{r}
+url$query$timeframe <- "hourly"
+burl <- httr::build_url(url)
+res <- httr::GET(burl)
+hnrel <- jsonlite::parse_json(res)
+
+dframe <- data.frame(wac = unlist(hnrel$outputs$ac),
+                 date = rep(seq(as.Date("2022-01-01"), as.Date("2022-12-31"), by = 1), each = 24),
+                 time = rep(stringr:::str_pad((1:24)*100, width = 4, pad = 0), times = 365))
+dframe$datetime <- with(dframe, as.POSIXct(strptime(paste(date, time), format = "%Y-%m-%d %H%M")))
+
+ggplot(dframe %>% dplyr::filter(time == "1200"), aes(x = datetime, y = wac)) + 
+  geom_point() +
+  labs(x = "Not Actual 2022 Data - Average Yearly", y = "AC W produced under Average Weather at 1200") +
+  scale_y_continuous(labels = scales::comma)
+```
+
+Choosing a single day
+
+```{r}
+ggplot(dframe %>% dplyr::filter(date == as.Date("2022-09-30")), 
+       aes(x = datetime, y = wac)) + 
+  geom_point() +
+  labs(x = "9/30 Average Production", y = "AC W produced under Average Weather") +
+  scale_y_continuous(labels = scales::comma)
+```
+
+
+```{r}
+ggplot(dframe %>% dplyr::group_by(date) %>% 
+         dplyr::summarize(m = sum(wac)), aes(x = date, y = m)) + 
+  geom_point() +
+  labs(x="Not Actual 2022 Data - Average Yearly", y = "Total Daily Production Wh") +
+  scale_y_continuous(labels = scales::comma)
+```
+
+
+## Comparing Production
+
+```{r}
+plotdata <- rgm %>%
+  dplyr::mutate(hour = lubridate::hour(end_at),
+                month = lubridate::month(end_at, label = TRUE, abbr = TRUE),
+                day = as.Date(end_at)) %>%
+  dplyr::group_by(hour, day, month) %>%
+  dplyr::summarize(wh_del = sum(wh_del),
+                   .groups = "rowwise") %>%
+  dplyr::group_by(hour, month) %>%
+  dplyr::summarize(me = mean(wh_del),
+                   ma = max(wh_del), 
+                   .groups = "rowwise")
+
+dframe <- data.frame(wac = unlist(hnrel$outputs$ac),
+                 date = rep(seq(as.Date("2022-01-01"), as.Date("2022-12-31"), by = 1), each = 24),
+                 hour = rep(0:23, times = 365))
+dframe$month = lubridate::month(dframe$date, label = TRUE, abbr = TRUE)
+
+plotdata_nrel <- dframe %>%
+  dplyr::group_by(hour, month) %>%
+  dplyr::summarize(me_nrel = mean(wac),
+                   ma_nrel = max(wac), 
+                   .groups = "rowwise")
+
+plotdata <- plotdata %>%
+  dplyr::inner_join(plotdata_nrel, by = c("hour", "month"))
+
+ggplot(plotdata, aes(x = hour, y = me)) + 
+  geom_point(col="blue") +
+  geom_point(aes(x = hour, y = ma), data = plotdata, col = "red") +
+  geom_hline(yintercept = 360*39, color="orange", lwd = 1) +
+  geom_line(aes(x = hour, y = me_nrel), data = plotdata, col = "grey", lwd = 1) + 
+  geom_line(aes(x = hour, y = ma_nrel), data = plotdata, col = "green", lwd = 1) +
+  facet_grid(. ~ month) +
+  labs(y = "Power (Wh)", x ="") +
+  scale_y_continuous(labels = scales::comma) +
+  #scale_x_discrete(breaks = paste0(stringr::str_pad(c(6,12,18,24), pad = "0", width = 2), ":00")) +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5))
+```
