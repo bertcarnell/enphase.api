@@ -49,7 +49,7 @@ Request a new user token
 utils::browseURL(paste0("https://api.enphaseenergy.com/oauth/authorize?",
                         "response_type=code&",
                         "client_id=", secrets$client_id,
-                        "&redirect_uri=https://api.enphaseenergy.com/oauth/redirect_uri"))
+                       "&redirect_uri=https://api.enphaseenergy.com/oauth/redirect_uri"))
 ```
 
 Get the user token and save it in `secrets.R`

@@ -41,3 +41,4 @@ vignettes/*.pdf
 
 R/secrets.R
 etc/oauth_token.Rdata
+.positai

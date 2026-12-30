@@ -3,3 +3,5 @@
 ^LICENSE\.md$
 Enphase_API_Examples\.Rmd$
 ^\etc$
+^\.positai$
+^\.claude$
