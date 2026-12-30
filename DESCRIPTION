@@ -1,15 +1,19 @@
 Package: enphase.api
 Title: Enphase API for working with Enphase Solar Data
-Version: 0.0.1
-Authors@R: 
+Version: 0.1.0
+Authors@R:
     person("Robert", "Carnell", , "bertcarnell@gmail.com", role = c("aut", "cre"))
-Description: Calls the Enphase API for solar data.
+Description: Calls the Enphase V4 API for solar data, including system
+    information, production and consumption monitoring, battery telemetry,
+    events, and alarms.
 License: MIT + file LICENSE
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.2.1
-Suggests: 
-    testthat (>= 3.0.0),
+RoxygenNote: 7.3.2
+Imports:
     RCurl,
-    httr
+    httr,
+    jsonlite
+Suggests:
+    testthat (>= 3.0.0)
 Config/testthat/edition: 3
